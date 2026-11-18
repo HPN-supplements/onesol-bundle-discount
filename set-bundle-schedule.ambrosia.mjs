@@ -26,6 +26,7 @@ const API_VERSION    = '2026-01';
 const METAFIELD      = { namespace: '$app:bundle', key: 'config' };
 const CONFIG_FILE    = new URL('./bundle-schedule.ambrosia.json', import.meta.url);
 const DRY_RUN        = process.argv.includes('--dry-run');
+const CLEAR          = process.argv.includes('--clear');
 
 if (!CLIENT_SECRET) {
   console.error('\nMissing SHOPIFY_CLIENT_SECRET environment variable.');
@@ -129,6 +130,12 @@ async function apply(token) {
 
   if (DRY_RUN) {
     console.log('\n--dry-run: nothing written.');
+    return;
+  }
+
+  if (CLEAR) {
+    const del = await gql(token, `mutation($m: [MetafieldIdentifierInput!]!) { metafieldsDelete(metafields: $m) { deletedMetafields { key } userErrors { field message } } }`, { m: [{ ownerId: node.id, ...METAFIELD }] });
+    console.log('Cleared:', JSON.stringify(del.metafieldsDelete));
     return;
   }
 
