@@ -1,7 +1,9 @@
 export function run(input) {
   const lines = input.cart?.lines ?? [];
   const discountClasses = input.discount?.discountClasses ?? [];
-  const tiers = resolveTiers(input.discount?.config?.jsonValue, input.shop?.localTime?.date);
+  const config = parseConfig(input.discount?.config?.jsonValue);
+  const today = input.shop?.localTime?.date;
+  const tiers = resolveTiers(config, today);
 
   if (!discountClasses.includes('PRODUCT')) {
     return { operations: [] };
@@ -17,11 +19,12 @@ export function run(input) {
     if (!isBundleItem || !bundleId) continue;
 
     if (!bundleGroups.has(bundleId)) {
-      bundleGroups.set(bundleId, { lines: [], totalQty: 0, subtotalCents: 0 });
+      bundleGroups.set(bundleId, { lines: [], totalQty: 0, subtotalCents: 0, program: null });
     }
 
     const group = bundleGroups.get(bundleId);
     group.lines.push(line);
+    if (!group.program) group.program = line.bundleProgram?.value || null;
     group.totalQty += line.quantity ?? 1;
     group.subtotalCents += moneyToCents(line.cost?.subtotalAmount?.amount);
   }
@@ -31,7 +34,7 @@ export function run(input) {
   const candidates = [];
 
   for (const [, group] of bundleGroups) {
-    const pct = resolveTier(tiers, group.totalQty);
+    const pct = resolveTier(programTiers(config, group.program, today) ?? tiers, group.totalQty);
     const discountCents = Math.round((group.subtotalCents * pct) / 100);
 
     if (pct <= 0 || discountCents <= 0) continue;
@@ -79,6 +82,14 @@ export function resolveTiers(rawConfig, today) {
   }
 
   return base;
+}
+
+// A program (line property _bundle_program) gets its own { defaultTiers, schedule }
+// from config.programs; unknown or missing programs fall back to the shared tiers.
+export function programTiers(config, program, today) {
+  const programConfig = program ? config?.programs?.[program] : null;
+  if (!programConfig || typeof programConfig !== 'object' || !normalizeTiers(programConfig.defaultTiers)) return null;
+  return resolveTiers(programConfig, today);
 }
 
 function parseConfig(raw) {

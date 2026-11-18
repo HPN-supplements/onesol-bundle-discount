@@ -89,3 +89,35 @@ test('banner/title keys in the shared schedule JSON are ignored', () => {
   assert.deepEqual([1, 2, 3, 4].map((q) => pct(q, { config, date: '2026-11-01' })), [0, 15, 20, 25]);
   assert.deepEqual([1, 2, 3, 4].map((q) => pct(q, { config, date: '2026-11-02' })), [15, 20, 25, 30]);
 });
+
+function cart(groups, config) {
+  return {
+    cart: {
+      lines: groups.flatMap(({ id, qty, program }) => Array.from({ length: qty }, (_, i) => ({
+        id: `gid://shopify/CartLine/${id}-${i}`,
+        quantity: 1,
+        cost: { subtotalAmount: { amount: '100' } },
+        bundleItem: { value: 'true' },
+        bundleId: { value: id },
+        bundleProgram: program ? { value: program } : null,
+      }))),
+    },
+    discount: { discountClasses: ['PRODUCT'], config: { jsonValue: config } },
+    shop: { localTime: { date: '2026-11-18' } },
+  };
+}
+
+const AMBROSIA = JSON.parse(readFileSync(new URL('../../../bundle-schedule.ambrosia.json', import.meta.url), 'utf8'));
+
+test('ambrosia: bf program gets 1=15..4=30, original builder keeps 2=15/3=20/4=25', () => {
+  const msgs = (groups) => run(cart(groups, AMBROSIA)).operations[0]?.productDiscountsAdd.candidates.map((c) => c.message) ?? [];
+  assert.deepEqual(msgs([{ id: 'a', qty: 1, program: 'bf' }]), ['Bundle 15% off']);
+  assert.deepEqual(msgs([{ id: 'a', qty: 4, program: 'bf' }]), ['Bundle 30% off']);
+  assert.deepEqual(msgs([{ id: 'o', qty: 1 }]), []);
+  assert.deepEqual(msgs([{ id: 'o', qty: 4 }]), ['Bundle 25% off']);
+  assert.deepEqual(msgs([{ id: 'a', qty: 2, program: 'bf' }, { id: 'o', qty: 2 }]), ['Bundle 20% off', 'Bundle 15% off']);
+});
+
+test('unknown program falls back to shared tiers', () => {
+  assert.equal(run(cart([{ id: 'x', qty: 1, program: 'nope' }], AMBROSIA)).operations.length, 0);
+});

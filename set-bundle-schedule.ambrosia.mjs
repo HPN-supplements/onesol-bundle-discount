@@ -58,6 +58,10 @@ function loadConfig() {
     if (w.end !== null && w.end <= w.start) throw new Error(`schedule[${i}]: end must be after start`);
     validateTiers(w.tiers, `schedule[${i}]`);
   });
+  for (const [name, p] of Object.entries(config.programs ?? {})) {
+    validateTiers(p?.defaultTiers, `programs.${name}.defaultTiers`);
+    if (!Array.isArray(p.schedule)) throw new Error(`programs.${name}.schedule must be an array`);
+  }
   return config;
 }
 
