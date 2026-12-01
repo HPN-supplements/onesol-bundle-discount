@@ -1,5 +1,5 @@
 {
-  "defaultTiers": { "1": 0, "2": 15, "3": 20, "4": 20 },
+  "defaultTiers": { "1": 0, "2": 15, "3": 20, "4": 25 },
   "schedule": [],
   "programs": {
     "vip": {
