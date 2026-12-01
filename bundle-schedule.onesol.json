@@ -14,7 +14,7 @@
     },
     {
       "start": "2026-11-02",
-      "end": null,
+      "end": "2026-12-01",
       "tiers": { "1": 15, "2": 20, "3": 25, "4": 30 },
       "banner": {
         "title": "Bundle & Save Up To 30%"
