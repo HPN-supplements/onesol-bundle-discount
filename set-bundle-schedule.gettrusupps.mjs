@@ -23,7 +23,6 @@ const SHOP           = 'gettrusupps.myshopify.com';
 const SCOPES         = 'write_discounts,read_discounts';
 const REDIRECT_URI   = 'http://localhost:3456/callback';
 const API_VERSION    = '2026-01';
-const DISCOUNT_TITLE = 'Bundle Builder Discount';
 const METAFIELD      = { namespace: '$app:bundle', key: 'config' };
 const CONFIG_FILE    = new URL('./bundle-schedule.gettrusupps.json', import.meta.url);
 const DRY_RUN        = process.argv.includes('--dry-run');
@@ -97,29 +96,31 @@ async function gql(token, query, variables) {
 }
 
 async function apply(token) {
+  // gettrusupps' discount isn't titled like onesol's, so match it by owning app instead.
   const found = await gql(token, `
-    query($namespace: String!, $key: String!, $search: String!) {
+    query($namespace: String!, $key: String!) {
       shop { ianaTimezone }
-      discountNodes(first: 50, query: $search) {
+      discountNodes(first: 250, query: "method:automatic") {
         nodes {
           id
           metafield(namespace: $namespace, key: $key) { jsonValue }
           discount {
             __typename
-            ... on DiscountAutomaticApp { title status }
+            ... on DiscountAutomaticApp { title status appDiscountType { appKey title } }
           }
         }
       }
     }
-  `, { ...METAFIELD, search: `title:*Bundle*` });
+  `, { ...METAFIELD });
 
   console.log('Shop timezone (ianaTimezone):', found.shop.ianaTimezone);
 
-  const matches = found.discountNodes.nodes.filter(
-    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.title === DISCOUNT_TITLE,
-  );
+  const appDiscounts = found.discountNodes.nodes.filter((n) => n.discount?.__typename === 'DiscountAutomaticApp');
+  console.log('Automatic app discounts:');
+  appDiscounts.forEach((n) => console.log(`  - ${n.id} "${n.discount.title}" (${n.discount.status}) app=${n.discount.appDiscountType?.appKey}`));
+  const matches = appDiscounts.filter((n) => n.discount.appDiscountType?.appKey === CLIENT_ID);
   if (matches.length !== 1) {
-    throw new Error(`Expected exactly 1 app discount titled "${DISCOUNT_TITLE}", found ${matches.length}.`);
+    throw new Error(`Expected exactly 1 automatic discount owned by this app (${CLIENT_ID}), found ${matches.length}.`);
   }
   const node = matches[0];
   console.log(`Discount: ${node.id} (${node.discount.status})`);
