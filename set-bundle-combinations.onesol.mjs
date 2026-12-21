@@ -14,7 +14,7 @@
  * 3. Open the printed URL while logged into the store admin; the script exits when done.
  *
  * If Shopify refuses the update ("Discount does not exist" — seen on this store
- * even for the owning app), the script creates a NEW "Bundle Builder Discount"
+ * even for the owning app), the script creates a NEW "Bundle Builder Discount v2"
  * with the same function, the same tier config (metafield copied) and the new
  * combinations. The old one can stay active meanwhile: it doesn't combine with
  * product discounts, so the two can never both apply to a cart; Shopify picks
@@ -34,6 +34,7 @@ const SCOPES         = 'write_discounts,read_discounts';
 const REDIRECT_URI   = 'http://localhost:3456/callback';
 const API_VERSION    = '2026-01';
 const DISCOUNT_TITLE = 'Bundle Builder Discount';
+const NEW_TITLE      = 'Bundle Builder Discount v2';   // automatic discount titles must be unique
 const FUNCTION_HANDLE = 'onesol-bundle-discount';   // extensions/bundle-discount-function/shopify.extension.toml
 const METAFIELD      = { namespace: '$app:bundle', key: 'config' };
 const COMBINES_WITH  = { productDiscounts: true, orderDiscounts: true, shippingDiscounts: true };
@@ -100,11 +101,12 @@ async function apply(token) {
     }
   `, { search: 'title:*Bundle*', ...METAFIELD });
 
-  const matches = found.discountNodes.nodes.filter(
-    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.title === DISCOUNT_TITLE
-      && n.discount.status === 'ACTIVE',
+  const active = found.discountNodes.nodes.filter(
+    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.status === 'ACTIVE'
+      && (n.discount.title === DISCOUNT_TITLE || n.discount.title === NEW_TITLE),
   );
-  if (matches.some((n) => n.discount.combinesWith.productDiscounts)) {
+  const matches = active.filter((n) => n.discount.title === DISCOUNT_TITLE);
+  if (active.some((n) => n.discount.combinesWith.productDiscounts)) {
     console.log('An active Bundle Builder Discount already combines with product discounts. Nothing to do.');
     return;
   }
@@ -143,7 +145,7 @@ async function apply(token) {
     return;
   }
   console.log('\nUpdate refused:', JSON.stringify(userErrors));
-  console.log('Creating a new Bundle Builder Discount with the same function and tier config instead...');
+  console.log('Creating "' + NEW_TITLE + '" with the same function and tier config instead...');
 
   const created = await gql(token, `
     mutation($input: DiscountAutomaticAppInput!) {
@@ -159,7 +161,7 @@ async function apply(token) {
     }
   `, {
     input: {
-      title: DISCOUNT_TITLE,
+      title: NEW_TITLE,
       functionHandle: FUNCTION_HANDLE,
       discountClasses: ['PRODUCT'],
       startsAt: new Date().toISOString(),
