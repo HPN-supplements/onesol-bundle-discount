@@ -13,6 +13,14 @@
  *    node set-bundle-combinations.onesol.mjs             (writes it)
  * 3. Open the printed URL while logged into the store admin; the script exits when done.
  *
+ * If Shopify refuses the update ("Discount does not exist" — seen on this store
+ * even for the owning app), the script creates a NEW "Bundle Builder Discount"
+ * with the same function, the same tier config (metafield copied) and the new
+ * combinations. The old one can stay active meanwhile: it doesn't combine with
+ * product discounts, so the two can never both apply to a cart; Shopify picks
+ * the best result (new bundle + free gift). Deactivate the old one afterwards
+ * in Admin → Discounts.
+ *
  * To undo: change COMBINES_WITH.productDiscounts back to false and run again.
  */
 
@@ -26,6 +34,8 @@ const SCOPES         = 'write_discounts,read_discounts';
 const REDIRECT_URI   = 'http://localhost:3456/callback';
 const API_VERSION    = '2026-01';
 const DISCOUNT_TITLE = 'Bundle Builder Discount';
+const FUNCTION_HANDLE = 'onesol-bundle-discount';   // extensions/bundle-discount-function/shopify.extension.toml
+const METAFIELD      = { namespace: '$app:bundle', key: 'config' };
 const COMBINES_WITH  = { productDiscounts: true, orderDiscounts: true, shippingDiscounts: true };
 const DRY_RUN        = process.argv.includes('--dry-run');
 
@@ -72,10 +82,11 @@ async function gql(token, query, variables) {
 
 async function apply(token) {
   const found = await gql(token, `
-    query($search: String!) {
+    query($search: String!, $namespace: String!, $key: String!) {
       discountNodes(first: 50, query: $search) {
         nodes {
           id
+          metafield(namespace: $namespace, key: $key) { jsonValue }
           discount {
             __typename
             ... on DiscountAutomaticApp {
@@ -87,20 +98,28 @@ async function apply(token) {
         }
       }
     }
-  `, { search: 'title:*Bundle*' });
+  `, { search: 'title:*Bundle*', ...METAFIELD });
 
   const matches = found.discountNodes.nodes.filter(
-    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.title === DISCOUNT_TITLE,
+    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.title === DISCOUNT_TITLE
+      && n.discount.status === 'ACTIVE',
   );
+  if (matches.some((n) => n.discount.combinesWith.productDiscounts)) {
+    console.log('An active Bundle Builder Discount already combines with product discounts. Nothing to do.');
+    return;
+  }
   if (matches.length !== 1) {
-    throw new Error(`Expected exactly 1 app discount titled "${DISCOUNT_TITLE}", found ${matches.length}.`);
+    throw new Error(`Expected exactly 1 active app discount titled "${DISCOUNT_TITLE}", found ${matches.length}.`);
   }
   const node = matches[0];
+  const config = node.metafield?.jsonValue ?? null;
+  if (!config) throw new Error('The current discount has no tier config metafield; not copying an empty config.');
   console.log(`Discount: ${node.id} (${node.discount.status})`);
   console.log('Current combinesWith:', JSON.stringify(node.discount.combinesWith));
   console.log('New combinesWith:    ', JSON.stringify(COMBINES_WITH));
 
   if (DRY_RUN) {
+    console.log('Tier config to keep:', JSON.stringify(config));
     console.log('\n--dry-run: nothing written.');
     return;
   }
@@ -116,11 +135,43 @@ async function apply(token) {
         userErrors { field message }
       }
     }
-  `, { id: node.id, input: { combinesWith: COMBINES_WITH } });
+  `, { id: node.id, input: { functionHandle: FUNCTION_HANDLE, discountClasses: ['PRODUCT'], combinesWith: COMBINES_WITH } });
 
   const { automaticAppDiscount, userErrors } = result.discountAutomaticAppUpdate;
-  if (userErrors.length) throw new Error('User errors: ' + JSON.stringify(userErrors));
-  console.log('\nSaved:', JSON.stringify(automaticAppDiscount, null, 2));
+  if (!userErrors.length) {
+    console.log('\nSaved (existing discount updated):', JSON.stringify(automaticAppDiscount, null, 2));
+    return;
+  }
+  console.log('\nUpdate refused:', JSON.stringify(userErrors));
+  console.log('Creating a new Bundle Builder Discount with the same function and tier config instead...');
+
+  const created = await gql(token, `
+    mutation($input: DiscountAutomaticAppInput!) {
+      discountAutomaticAppCreate(automaticAppDiscount: $input) {
+        automaticAppDiscount {
+          discountId
+          title
+          status
+          combinesWith { productDiscounts orderDiscounts shippingDiscounts }
+        }
+        userErrors { field message }
+      }
+    }
+  `, {
+    input: {
+      title: DISCOUNT_TITLE,
+      functionHandle: FUNCTION_HANDLE,
+      discountClasses: ['PRODUCT'],
+      startsAt: new Date().toISOString(),
+      combinesWith: COMBINES_WITH,
+      metafields: [{ ...METAFIELD, type: 'json', value: JSON.stringify(config) }],
+    },
+  });
+
+  const out = created.discountAutomaticAppCreate;
+  if (out.userErrors.length) throw new Error('Create refused too: ' + JSON.stringify(out.userErrors));
+  console.log('\nSaved (NEW discount created):', JSON.stringify(out.automaticAppDiscount, null, 2));
+  console.log(`\nOld discount ${node.id} is still active. Once checkout looks right, deactivate it in Admin → Discounts.`);
 }
 
 const server = http.createServer(async (req, res) => {
