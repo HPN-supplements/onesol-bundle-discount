@@ -1,9 +1,14 @@
 /**
- * Sets the tier schedule (metafield $app:bundle/config) on the existing
- * "Bundle Builder Discount" automatic discount of onesolsupps.myshopify.com.
+ * Sets the tier schedule (metafield $app:bundle/config) on the active
+ * "Bundle Builder Discount" automatic discount(s) of onesolsupps.myshopify.com.
  * The function reads it at runtime, so changing dates/tiers needs no redeploy.
  *
- * 1. $env:SHOPIFY_CLIENT_SECRET="shpss_..."
+ * Since 2026-12-21 there may be two: the original "Bundle Builder Discount"
+ * (doesn't combine with other product discounts) and "Bundle Builder Discount v2"
+ * (combines, made by set-bundle-combinations.onesol.mjs). Every ACTIVE one gets
+ * the same config so they never disagree.
+ *
+ * 1. export SHOPIFY_CLIENT_SECRET="shpss_..."   (Mac)  /  $env:SHOPIFY_CLIENT_SECRET="shpss_..."  (Windows)
  *    (Partners > Apps > bundle-builder-discount > Client credentials)
  * 2. Edit bundle-schedule.onesol.json (dates are in the store timezone, end is exclusive, null = open-ended)
  * 3. node set-bundle-schedule.onesol.mjs --dry-run   (prints timezone + current/new config, writes nothing)
@@ -17,20 +22,21 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-const CLIENT_ID      = '7c4b3a3e21cbf6eb40a93e504827edc0';
-const CLIENT_SECRET  = process.env.SHOPIFY_CLIENT_SECRET_ONESOL || process.env.SHOPIFY_CLIENT_SECRET;
-const SHOP           = 'onesolsupps.myshopify.com';
-const SCOPES         = 'write_discounts,read_discounts';
-const REDIRECT_URI   = 'http://localhost:3456/callback';
-const API_VERSION    = '2026-01';
-const DISCOUNT_TITLE = 'Bundle Builder Discount';
-const METAFIELD      = { namespace: '$app:bundle', key: 'config' };
-const CONFIG_FILE    = new URL('./bundle-schedule.onesol.json', import.meta.url);
-const DRY_RUN        = process.argv.includes('--dry-run');
+const CLIENT_ID       = '7c4b3a3e21cbf6eb40a93e504827edc0';
+const CLIENT_SECRET   = process.env.SHOPIFY_CLIENT_SECRET_ONESOL || process.env.SHOPIFY_CLIENT_SECRET;
+const SHOP            = 'onesolsupps.myshopify.com';
+const SCOPES          = 'write_discounts,read_discounts';
+const REDIRECT_URI    = 'http://localhost:3456/callback';
+const API_VERSION     = '2026-01';
+const DISCOUNT_TITLES = ['Bundle Builder Discount', 'Bundle Builder Discount v2'];
+const METAFIELD       = { namespace: '$app:bundle', key: 'config' };
+const CONFIG_FILE     = new URL('./bundle-schedule.onesol.json', import.meta.url);
+const DRY_RUN         = process.argv.includes('--dry-run');
 
 if (!CLIENT_SECRET) {
   console.error('\nMissing SHOPIFY_CLIENT_SECRET environment variable.');
-  console.error('Run:  $env:SHOPIFY_CLIENT_SECRET="shpss_..."  before this script.\n');
+  console.error('Mac:     export SHOPIFY_CLIENT_SECRET="shpss_..."');
+  console.error('Windows: $env:SHOPIFY_CLIENT_SECRET="shpss_..."\n');
   process.exit(1);
 }
 
@@ -116,15 +122,18 @@ async function apply(token) {
   console.log('Shop timezone (ianaTimezone):', found.shop.ianaTimezone);
 
   const matches = found.discountNodes.nodes.filter(
-    (n) => n.discount?.__typename === 'DiscountAutomaticApp' && n.discount.title === DISCOUNT_TITLE,
+    (n) => n.discount?.__typename === 'DiscountAutomaticApp'
+      && DISCOUNT_TITLES.includes(n.discount.title)
+      && n.discount.status === 'ACTIVE',
   );
-  if (matches.length !== 1) {
-    throw new Error(`Expected exactly 1 app discount titled "${DISCOUNT_TITLE}", found ${matches.length}.`);
+  if (!matches.length) {
+    throw new Error(`No active app discount titled ${DISCOUNT_TITLES.map((t) => `"${t}"`).join(' or ')}.`);
   }
-  const node = matches[0];
-  console.log(`Discount: ${node.id} (${node.discount.status})`);
-  console.log('Current config:', JSON.stringify(node.metafield?.jsonValue ?? null, null, 2));
-  console.log('New config:    ', JSON.stringify(config, null, 2));
+  for (const node of matches) {
+    console.log(`\nDiscount: ${node.discount.title} — ${node.id} (${node.discount.status})`);
+    console.log('Current config:', JSON.stringify(node.metafield?.jsonValue ?? null, null, 2));
+  }
+  console.log('\nNew config:    ', JSON.stringify(config, null, 2));
 
   if (DRY_RUN) {
     console.log('\n--dry-run: nothing written.');
@@ -139,17 +148,17 @@ async function apply(token) {
       }
     }
   `, {
-    metafields: [{
+    metafields: matches.map((node) => ({
       ownerId: node.id,
       ...METAFIELD,
       type: 'json',
       value: JSON.stringify(config),
-    }],
+    })),
   });
 
   const { metafields, userErrors } = result.metafieldsSet;
   if (userErrors.length) throw new Error('User errors: ' + JSON.stringify(userErrors));
-  console.log('\nSchedule saved:', JSON.stringify(metafields[0], null, 2));
+  console.log(`\nSchedule saved on ${metafields.length} discount(s):`, JSON.stringify(metafields[0], null, 2));
 }
 
 const server = http.createServer(async (req, res) => {
